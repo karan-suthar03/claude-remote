@@ -39,6 +39,8 @@
      { t:"login_start", console? }        -> { url }                 sign-in link to open on the phone
      { t:"login_code", code }             -> { ok, account }         the code the sign-in page shows
      { t:"login_cancel" } / { t:"logout" }
+     Terminals (real shells, kept running like tmux): terms, term_open, term_attach, term_input,
+                                          term_resize, term_detach, term_close; see terminals.mjs
      { t:"peers" }                        -> { peers:[{name, host, address, url}] }
                                           other computers on this tailnet running the bridge
                                           (online peers from `tailscale status` that answer GET /)
@@ -75,6 +77,7 @@ import { execFile, spawn } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { getSessionInfo, getSessionMessages, query } from '@anthropic-ai/claude-agent-sdk';
 import { sessionsReply } from './session-list.mjs';
+import { dropWatcher, handleTerminal, killAllTerminals, setListChangedHandler, terminalsAvailable } from './terminals.mjs';
 import { WebSocketServer } from 'ws';
 
 const PORT = Number(process.env.PORT || 8000);
@@ -908,7 +911,7 @@ function loginCancel() {
 async function handle(ws, msg) {
   switch (msg.t) {
     case 'info':
-      return { name: NAME, platform: process.platform, home: os.homedir(), sep: path.sep, protocol: 2 };
+      return { name: NAME, platform: process.platform, home: os.homedir(), sep: path.sep, protocol: 2, terminals: terminalsAvailable };
     case 'roots':
       return { roots: roots() };
     case 'ls':
@@ -1015,8 +1018,11 @@ async function handle(ws, msg) {
       if (s) closeSession(s);
       return {};
     }
-    default:
-      throw new Error(`Unknown request: ${msg.t}`);
+    default: {
+      const reply = handleTerminal(ws, msg);
+      if (reply === undefined) throw new Error(`Unknown request: ${msg.t}`);
+      return reply;
+    }
   }
 }
 
@@ -1045,6 +1051,12 @@ const heartbeat = setInterval(() => {
 }, 30_000);
 wss.on('close', () => clearInterval(heartbeat));
 
+// Every phone keeps its terminal tabs current, whichever phone opened or closed one.
+setListChangedHandler(() => {
+  const text = JSON.stringify({ t: 'terms_changed' });
+  for (const ws of wss.clients) if (ws.readyState === ws.OPEN) ws.send(text);
+});
+
 wss.on('connection', (ws, req) => {
   log('connect', req.socket.remoteAddress);
   ws._socket.setNoDelay(true);
@@ -1066,6 +1078,7 @@ wss.on('connection', (ws, req) => {
   ws.on('close', () => {
     log('disconnect', req.socket.remoteAddress);
     for (const s of open.values()) s.watchers.delete(ws);
+    dropWatcher(ws);
   });
   ws.on('error', err => log('socket error:', err.message));
 });
@@ -1091,6 +1104,7 @@ process.on('uncaughtException', err => log('uncaught:', err?.stack ?? err));
 for (const signal of ['SIGINT', 'SIGTERM']) {
   process.on(signal, () => {
     for (const s of open.values()) s.stopProcess();
+    killAllTerminals();
     process.exit(0);
   });
 }
