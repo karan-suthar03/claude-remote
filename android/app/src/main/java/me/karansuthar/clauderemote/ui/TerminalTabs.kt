@@ -38,7 +38,7 @@ import me.karansuthar.clauderemote.bridge.TermInfo
 
 private val BarColor = Color(0xFF1C1D22)
 private val TabSelected = Color(0xFF2E2F36)
-private val TabText = Color(0xFFE6E4DF)
+internal val TabText = Color(0xFFE6E4DF)
 private val TabTextDim = Color(0xFF9A9AA3)
 private val Running = Color(0xFF6BC46D)
 private val Ended = Color(0xFF6E6F78)

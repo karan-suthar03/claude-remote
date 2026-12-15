@@ -113,6 +113,12 @@ On failure, the reply is `{ t:"error", id, message }`. A frame that isn't valid 
 | `{ t:"term_resize", term, cols, rows }` | (none) | The phone's terminal size changed. Also sent without an `id`. |
 | `{ t:"term_detach", term }` | `{}` | Stops streaming. The shell keeps running. |
 | `{ t:"term_close", term }` | `{}` | Ends the shell. |
+| `{ t:"desktop_info" }` | `{ available, error, output, width, height, separate }` | Whether the phone can show this computer's [desktop](#desktop). `separate`: the phone gets a display of its own. |
+| `{ t:"desktop_start", width?, height?, scale?, fps?, kbps? }` | `{ width, height, fps }` | Starts the desktop video, sized `width`×`height` at `scale` when the display is separate. Video follows as binary frames. Starting again (another size, another phone) restarts the stream. |
+| `{ t:"desktop_stop" }` | `{}` | Stops sending video to this socket; the stream ends when nobody watches. |
+| `{ t:"desktop_pointer", x, y, buttons }` | (none) | Pointer at `x`, `y` in display pixels. `buttons`: 1 left, 2 middle, 4 right, 8 wheel up, 16 wheel down. Sent without an `id`. |
+| `{ t:"desktop_key", keysym, down }` | (none) | An X11 keysym pressed or released. Sent without an `id`. |
+| `{ t:"desktop_text", text }` | (none) | Types `text`. Sent without an `id`. |
 
 A frame without an `id` gets no reply, not even an error. Terminal requests use `term` for the terminal's id, since `id` is the request's.
 
@@ -127,6 +133,8 @@ A frame without an `id` gets no reply, not even an error. Terminal requests use 
 | `{ t:"term_out", term, data }` | Output (base64) from a terminal this socket is attached to, batched every few milliseconds |
 | `{ t:"term_exit", term, code }` | That terminal's shell ended (`code` -1 when closed with `term_close`) |
 | `{ t:"terms_changed" }` | To every socket: a terminal opened, ended, closed or changed its title; ask `terms` again |
+| `{ t:"desktop_stopped", message }` | The desktop video ended by itself (the compositor went away, the encoder failed) |
+| binary frame, byte 0 = 1 | Desktop video: the rest is one H.264 access unit (Annex B) |
 
 Term: `{ id, title, cwd, shell, process, cols, rows, created, lastActive, alive, code }`. `title` is the window title the shell sets (often `user@host: dir`), else the shell's name. `process` is the program in the foreground, such as `vim` (Linux and macOS only), else null.
 
@@ -215,6 +223,15 @@ The app's **Terminal** opens real shells on the computer through [node-pty](http
 - **Reattaching replays** the last `TERM_SCROLLBACK_BYTES` of output onto a cleared screen, then streams live. Full-screen programs (vim, htop, Claude Code) redraw on their next update or resize.
 - One terminal can be attached from several phones at once. The last size sent wins.
 - Shells run as the user the bridge runs as, with `TERM=xterm-256color`. Like everything else the bridge does, Tailscale is the only boundary: see [SECURITY.md](SECURITY.md).
+
+## Desktop
+
+The app's **Desktop** shows a screen of the computer as H.264 video, with touch as the mouse and the phone's keyboard. Linux with a wlroots Wayland compositor (sway, Hyprland, labwc, river…), and these installed: `wf-recorder` (video) and `wayvnc` (input).
+
+- **A display of its own.** On sway the bridge adds a virtual output for the phone (`create_output`), fits it to the phone (Auto: the phone's screen size and orientation, or a size picked in the app) and keeps it while sway runs, so windows left there stay. Other screens, and anyone watching them (Sunshine, VNC), are never touched. Other compositors can't add outputs: the phone shows `DESKTOP_OUTPUT` (default: the first output) as it is.
+- **Video.** `wf-recorder` captures the output and libx264 encodes it for latency (ultrafast, zerolatency, capped CRF at the bitrate the app picks). The phone decodes it in hardware.
+- **Input.** The bridge runs its own `wayvnc` for that output on a private unix socket in `$XDG_RUNTIME_DIR` and sends it pointer and key events; it injects them with the compositor's virtual pointer and keyboard.
+- **A headless server.** Run sway with `WLR_BACKENDS=headless` (no monitor needed) as a user service; set `WAYLAND_DISPLAY` for the bridge if it doesn't find the socket.
 
 ## Session lifecycle
 

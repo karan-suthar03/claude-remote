@@ -30,6 +30,7 @@ import me.karansuthar.clauderemote.ui.AddDeviceDialog
 import me.karansuthar.clauderemote.ui.AppTheme
 import me.karansuthar.clauderemote.ui.ChatScreen
 import me.karansuthar.clauderemote.ui.DeviceDrawer
+import me.karansuthar.clauderemote.ui.DesktopScreen
 import me.karansuthar.clauderemote.ui.DeviceHome
 import me.karansuthar.clauderemote.ui.FolderPicker
 import me.karansuthar.clauderemote.ui.SettingsDialog
@@ -42,6 +43,7 @@ private sealed class Screen {
     data class Chat(val key: String) : Screen()
     /** id null: open a new terminal. */
     data class Term(val id: String?) : Screen()
+    data object Desktop : Screen()
 }
 
 /** Keeps the current screen across rotation and process death. */
@@ -50,6 +52,7 @@ private val ScreenSaver = Saver<Screen, String>(
         when (it) {
             Screen.Device -> "device"
             Screen.Picker -> "picker"
+            Screen.Desktop -> "desktop"
             is Screen.Chat -> "chat:" + it.key
             is Screen.Term -> "term:" + (it.id ?: "")
         }
@@ -57,6 +60,7 @@ private val ScreenSaver = Saver<Screen, String>(
     restore = {
         when {
             it == "picker" -> Screen.Picker
+            it == "desktop" -> Screen.Desktop
             it.startsWith("chat:") && it.length > 5 -> Screen.Chat(it.substring(5))
             it.startsWith("term:") -> Screen.Term(it.substring(5).ifEmpty { null })
             else -> Screen.Device
@@ -172,11 +176,17 @@ class MainActivity : ComponentActivity() {
                         onNewSession = { screen = Screen.Picker },
                         onOpenSession = { key -> screen = Screen.Chat(key) },
                         onOpenTerminal = { id -> screen = Screen.Term(id) },
+                        onOpenDesktop = { screen = Screen.Desktop },
                     )
                     Screen.Picker -> FolderPicker(
                         client = remember(current) { app.client(current) },
                         onBack = { screen = Screen.Device },
                         onOpened = { key -> screen = Screen.Chat(key) },
+                    )
+                    Screen.Desktop -> DesktopScreen(
+                        app = app,
+                        device = current,
+                        onBack = { screen = Screen.Device },
                     )
                     is Screen.Term -> TerminalScreen(
                         app = app,

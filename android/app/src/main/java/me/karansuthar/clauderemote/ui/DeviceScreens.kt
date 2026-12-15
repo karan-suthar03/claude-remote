@@ -21,6 +21,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.Close
@@ -451,7 +452,9 @@ fun SettingsDialog(app: App, onDismiss: () -> Unit) {
     var defaultModel by remember { mutableStateOf(app.settings.defaultModel) }
     var defaultEffort by remember { mutableStateOf(app.settings.defaultEffort) }
     var alwaysExpand by remember { mutableStateOf(app.settings.alwaysExpandSteps) }
+    var terminalSettings by remember { mutableStateOf(false) }
 
+    if (terminalSettings) TerminalSettingsDialog(app = app, onDismiss = { terminalSettings = false })
     AlertDialog(
         onDismissRequest = onDismiss,
         icon = { Icon(Icons.Default.Settings, null) },
@@ -505,6 +508,22 @@ fun SettingsDialog(app: App, onDismiss: () -> Unit) {
                             app.settings.alwaysExpandSteps = it
                         },
                     )
+                }
+
+                SettingsSection("Terminal")
+                Row(
+                    Modifier.fillMaxWidth().clickable { terminalSettings = true }.padding(vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.weight(1f).padding(end = 12.dp)) {
+                        Text("Terminal settings", style = MaterialTheme.typography.bodyMedium)
+                        Text(
+                            "Font, size, colours and keys.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null)
                 }
 
                 SettingsSection("About")
@@ -627,8 +646,14 @@ fun DeviceHome(
     onNewSession: () -> Unit,
     onOpenSession: (key: String) -> Unit,
     onOpenTerminal: (id: String?) -> Unit,
+    onOpenDesktop: () -> Unit,
 ) {
     val client = remember(device.id, device.url) { app.client(device) }
+    // Whether this computer can show its desktop (a bridge with it, and a Wayland screen).
+    var desktopAvailable by remember(device.id) { mutableStateOf(false) }
+    LaunchedEffect(device.id, device.url) {
+        desktopAvailable = runCatching { client.request("desktop_info").optBoolean("available") }.getOrDefault(false)
+    }
     val terms by client.terminals.terms.collectAsStateWithLifecycle()
     val termsAvailable by client.terminals.available.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
@@ -902,6 +927,7 @@ fun DeviceHome(
                                     Text("New session", style = MaterialTheme.typography.titleSmall)
                                 }
                                 if (termsAvailable) NewTerminalButton(onClick = { onOpenTerminal(null) })
+                                if (desktopAvailable) DesktopButton(onClick = onOpenDesktop)
                             }
                         }
                         if (error != null) item(key = "__inlineError") {

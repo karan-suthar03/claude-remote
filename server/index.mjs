@@ -41,6 +41,9 @@
      { t:"login_cancel" } / { t:"logout" }
      Terminals (real shells, kept running like tmux): terms, term_open, term_attach, term_input,
                                           term_resize, term_detach, term_close; see terminals.mjs
+     Desktop (the Wayland screen as H.264 video, touch and keys back): desktop_info, desktop_start,
+                                          desktop_stop, desktop_pointer, desktop_key, desktop_text;
+                                          video arrives as binary frames. See desktop.mjs
      { t:"peers" }                        -> { peers:[{name, host, address, url}] }
                                           other computers on this tailnet running the bridge
                                           (online peers from `tailscale status` that answer GET /)
@@ -78,6 +81,7 @@ import { createRequire } from 'node:module';
 import { getSessionInfo, getSessionMessages, query } from '@anthropic-ai/claude-agent-sdk';
 import { sessionsReply } from './session-list.mjs';
 import { dropWatcher, handleTerminal, killAllTerminals, setListChangedHandler, terminalsAvailable } from './terminals.mjs';
+import { dropDesktopViewer, handleDesktop, stopDesktop } from './desktop.mjs';
 import { WebSocketServer } from 'ws';
 
 const PORT = Number(process.env.PORT || 8000);
@@ -1019,7 +1023,7 @@ async function handle(ws, msg) {
       return {};
     }
     default: {
-      const reply = handleTerminal(ws, msg);
+      const reply = handleTerminal(ws, msg) ?? (String(msg.t).startsWith('desktop_') ? await handleDesktop(ws, msg) : undefined);
       if (reply === undefined) throw new Error(`Unknown request: ${msg.t}`);
       return reply;
     }
@@ -1082,6 +1086,7 @@ wss.on('connection', (ws, req) => {
     log('disconnect', req.socket.remoteAddress);
     for (const s of open.values()) s.watchers.delete(ws);
     dropWatcher(ws);
+    dropDesktopViewer(ws);
   });
   ws.on('error', err => log('socket error:', err.message));
 });
@@ -1108,6 +1113,7 @@ for (const signal of ['SIGINT', 'SIGTERM']) {
   process.on(signal, () => {
     for (const s of open.values()) s.stopProcess();
     killAllTerminals();
+    stopDesktop();
     process.exit(0);
   });
 }

@@ -12,8 +12,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.DesktopWindows
 import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -37,6 +39,18 @@ internal fun NewTerminalButton(onClick: () -> Unit) {
     ) {
         Icon(Icons.Default.Terminal, null, Modifier.padding(end = 8.dp))
         Text("Terminal", style = MaterialTheme.typography.titleSmall)
+    }
+}
+
+/** Opens the computer's desktop: an icon button beside New session and Terminal. */
+@Composable
+internal fun DesktopButton(onClick: () -> Unit) {
+    FilledTonalIconButton(
+        onClick = onClick,
+        shape = MaterialTheme.shapes.medium,
+        modifier = Modifier.size(56.dp),
+    ) {
+        Icon(Icons.Default.DesktopWindows, "Desktop")
     }
 }
 

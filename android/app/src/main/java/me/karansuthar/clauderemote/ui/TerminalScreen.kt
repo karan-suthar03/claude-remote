@@ -1,11 +1,20 @@
 package me.karansuthar.clauderemote.ui
 
+import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.os.Build
+import android.os.VibrationEffect
+import android.os.Vibrator
+import android.os.VibratorManager
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.imeAnimationTarget
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -25,6 +34,7 @@ import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.Keyboard
 import androidx.compose.material.icons.filled.KeyboardHide
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -40,6 +50,7 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -53,7 +64,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -66,17 +79,16 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import me.karansuthar.clauderemote.App
 import me.karansuthar.clauderemote.bridge.RemoteTerminal
-import me.karansuthar.clauderemote.bridge.TerminalPalette
 import me.karansuthar.clauderemote.data.Device
+import me.karansuthar.clauderemote.data.TerminalSettings
+import org.connectbot.terminal.LocalTerminalLigatures
 import org.connectbot.terminal.Terminal
-
-private val TermBackground = Color(TerminalPalette.BACKGROUND)
-private val TermForeground = Color(TerminalPalette.FOREGROUND)
 
 /**
  * Full-screen terminals on one computer: a tab per shell, the terminal, and the extra keys.
  * [startId]: the terminal to show first; null opens a new one.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun TerminalScreen(app: App, device: Device, startId: String?, onBack: () -> Unit, onShown: (String) -> Unit) {
     val client = remember(device.id, device.url) { app.client(device) }
@@ -87,12 +99,17 @@ fun TerminalScreen(app: App, device: Device, startId: String?, onBack: () -> Uni
     val snackbar = remember { SnackbarHostState() }
     val context = LocalContext.current
     val uriHandler = LocalUriHandler.current
+    val prefs by app.settings.terminalFlow.collectAsStateWithLifecycle()
+    val theme = TerminalThemes.byId(prefs.theme)
+    val typeface = remember(prefs.font) { TerminalFonts.byId(prefs.font).typeface(context) }
+    val termBackground = Color(theme.background)
+    val termForeground = Color(theme.foreground)
 
     var selected by rememberSaveable(device.id) { mutableStateOf(startId) }
     var opening by remember { mutableStateOf(false) }
-    var showKeys by rememberSaveable { mutableStateOf(true) }
     var keyboard by rememberSaveable { mutableStateOf(true) }
     var menu by remember { mutableStateOf(false) }
+    var showSettings by rememberSaveable { mutableStateOf(false) }
     var confirmClose by remember { mutableStateOf<String?>(null) }
     val modifiers = remember { StickyModifiers() }
 
@@ -150,10 +167,23 @@ fun TerminalScreen(app: App, device: Device, startId: String?, onBack: () -> Uni
     // Stop streaming to this phone when leaving; the shells keep running on the computer.
     DisposableEffect(hub) { onDispose { hub.detachAll() } }
 
-    val current: RemoteTerminal? = selected?.let { hub.session(it) }
-    LaunchedEffect(current, connected) { current?.attach() }
+    // While the keyboard slides in or out, keep the terminal's size: resizing every frame
+    // made the shell (and Claude Code) redraw throughout the animation. One resize at the end.
+    val density = LocalDensity.current
+    val imeAnimating = WindowInsets.ime.getBottom(density) != WindowInsets.imeAnimationTarget.getBottom(density)
 
-    Box(Modifier.fillMaxSize().background(TermBackground)) {
+    val current: RemoteTerminal? = selected?.let { hub.session(it) }
+    // Before the first frame, so the terminal never shows in other colours.
+    current?.applyColors(theme.ansi, theme.foreground, theme.background)
+    LaunchedEffect(current, connected) { current?.attach() }
+    BellAndClipboard(current, prefs)
+    val view = LocalView.current
+    DisposableEffect(prefs.keepScreenOn) {
+        view.keepScreenOn = prefs.keepScreenOn
+        onDispose { view.keepScreenOn = false }
+    }
+
+    Box(Modifier.fillMaxSize().background(termBackground)) {
         Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().imePadding()) {
             TerminalTabs(
                 terms = terms,
@@ -165,7 +195,7 @@ fun TerminalScreen(app: App, device: Device, startId: String?, onBack: () -> Uni
                 opening = opening,
                 menu = {
                     Box {
-                        IconButton(onClick = { menu = true }) { Icon(Icons.Default.MoreVert, "More", tint = TermForeground) }
+                        IconButton(onClick = { menu = true }) { Icon(Icons.Default.MoreVert, "More", tint = TabText) }
                         DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
                             DropdownMenuItem(
                                 text = { Text("Paste") },
@@ -177,11 +207,11 @@ fun TerminalScreen(app: App, device: Device, startId: String?, onBack: () -> Uni
                                 },
                             )
                             DropdownMenuItem(
-                                text = { Text(if (showKeys) "Hide extra keys" else "Show extra keys") },
+                                text = { Text(if (prefs.extraKeys) "Hide extra keys" else "Show extra keys") },
                                 leadingIcon = { Icon(Icons.Default.Keyboard, null) },
                                 onClick = {
                                     menu = false
-                                    showKeys = !showKeys
+                                    app.settings.updateTerminal { it.copy(extraKeys = !it.extraKeys) }
                                 },
                             )
                             DropdownMenuItem(
@@ -190,6 +220,14 @@ fun TerminalScreen(app: App, device: Device, startId: String?, onBack: () -> Uni
                                 onClick = {
                                     menu = false
                                     keyboard = !keyboard
+                                },
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Terminal settings") },
+                                leadingIcon = { Icon(Icons.Default.Settings, null) },
+                                onClick = {
+                                    menu = false
+                                    showSettings = true
                                 },
                             )
                             DropdownMenuItem(
@@ -217,14 +255,16 @@ fun TerminalScreen(app: App, device: Device, startId: String?, onBack: () -> Uni
             Box(Modifier.weight(1f).fillMaxWidth()) {
                 if (current != null) {
                     val focus = remember(current) { FocusRequester() }
+                    CompositionLocalProvider(LocalTerminalLigatures provides prefs.ligatures) {
                     Terminal(
                         terminalEmulator = current.emulator,
                         modifier = Modifier.fillMaxSize().padding(horizontal = 4.dp),
-                        initialFontSize = 12.sp,
-                        minFontSize = 7.sp,
-                        maxFontSize = 28.sp,
-                        backgroundColor = TermBackground,
-                        foregroundColor = TermForeground,
+                        typeface = typeface,
+                        initialFontSize = prefs.fontSize.sp,
+                        minFontSize = TerminalSettings.MIN_FONT_SIZE.sp,
+                        maxFontSize = 32.sp,
+                        backgroundColor = termBackground,
+                        foregroundColor = termForeground,
                         selectionBackgroundColor = BrandCoral.copy(alpha = 0.45f),
                         keyboardEnabled = current.exitCode == null,
                         showSoftKeyboard = keyboard,
@@ -232,16 +272,20 @@ fun TerminalScreen(app: App, device: Device, startId: String?, onBack: () -> Uni
                         modifierManager = modifiers,
                         onHyperlinkClick = { url -> runCatching { uriHandler.openUri(url) } },
                         onPasteRequest = { paste(context, current) },
+                        resizeSuspended = imeAnimating,
                     )
+                    }
                     val exit = current.exitCode
                     val error = current.error
                     when {
                         exit != null -> ExitedPanel(
+                            background = termBackground,
                             code = exit,
                             onClose = { selected?.let(::close) },
                             onNew = ::openNew,
                         )
                         error != null && !current.attached -> ExitedPanel(
+                            background = termBackground,
                             code = null,
                             message = error,
                             onClose = { selected?.let(::close) },
@@ -258,16 +302,16 @@ fun TerminalScreen(app: App, device: Device, startId: String?, onBack: () -> Uni
                         if (opening) {
                             CircularProgressIndicator(color = BrandCoral)
                             Spacer(Modifier.height(12.dp))
-                            Text("Starting a shell on ${device.displayName}…", color = TermForeground.copy(alpha = 0.7f))
+                            Text("Starting a shell on ${device.displayName}…", color = termForeground.copy(alpha = 0.7f))
                         } else {
-                            Icon(Icons.Default.Terminal, null, tint = TermForeground.copy(alpha = 0.5f), modifier = Modifier.size(48.dp))
+                            Icon(Icons.Default.Terminal, null, tint = termForeground.copy(alpha = 0.5f), modifier = Modifier.size(48.dp))
                             Spacer(Modifier.height(12.dp))
                             Button(onClick = ::openNew) { Text("New terminal") }
                         }
                     }
                 }
             }
-            if (showKeys && current != null && current.exitCode == null) {
+            if (prefs.extraKeys && current != null && current.exitCode == null) {
                 TerminalKeyBar(current.emulator, modifiers)
             }
         }
@@ -292,8 +336,47 @@ fun TerminalScreen(app: App, device: Device, startId: String?, onBack: () -> Uni
                 dismissButton = { TextButton(onClick = { confirmClose = null }) { Text("Cancel") } },
             )
         }
+        if (showSettings) {
+            TerminalSettingsDialog(app = app, onDismiss = { showSettings = false })
+        }
         SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).navigationBarsPadding().imePadding().padding(bottom = 96.dp))
     }
+}
+
+/** Vibrates on the shell's bell and lets programs set the clipboard, as the settings allow. */
+@Composable
+private fun BellAndClipboard(term: RemoteTerminal?, prefs: TerminalSettings) {
+    val context = LocalContext.current
+    DisposableEffect(term, prefs.vibrateOnBell, prefs.clipboardCopy) {
+        if (term != null) {
+            term.onBell = if (!prefs.vibrateOnBell) null else ({ vibrate(context) })
+            term.onCopy = if (!prefs.clipboardCopy) null else ({ text ->
+                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                cm.setPrimaryClip(ClipData.newPlainText("Terminal", text))
+            })
+        }
+        onDispose {
+            term?.onBell = null
+            term?.onCopy = null
+        }
+    }
+}
+
+private var lastBuzz = 0L
+
+private fun vibrate(context: Context) {
+    // A program can ring the bell many times a second; one short buzz is enough.
+    val now = System.currentTimeMillis()
+    if (now - lastBuzz < 300) return
+    lastBuzz = now
+    val vibrator = if (Build.VERSION.SDK_INT >= 31) {
+        (context.getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as VibratorManager).defaultVibrator
+    } else {
+        @Suppress("DEPRECATION")
+        context.getSystemService(Context.VIBRATOR_SERVICE) as Vibrator
+    }
+    // Never let a bell take the app down (no vibrator, or the system refuses).
+    runCatching { vibrator.vibrate(VibrationEffect.createOneShot(40, VibrationEffect.DEFAULT_AMPLITUDE)) }
 }
 
 /** Pastes the clipboard as typed text (bracketed, so shells don't run it line by line). */
@@ -305,13 +388,14 @@ private fun paste(context: Context, term: RemoteTerminal) {
 
 @Composable
 private fun ExitedPanel(
+    background: Color,
     code: Int?,
     onClose: () -> Unit,
     onNew: () -> Unit,
     message: String? = null,
     newLabel: String = "New terminal",
 ) {
-    Box(Modifier.fillMaxSize().background(TermBackground.copy(alpha = 0.6f)), contentAlignment = Alignment.BottomCenter) {
+    Box(Modifier.fillMaxSize().background(background.copy(alpha = 0.6f)), contentAlignment = Alignment.BottomCenter) {
         Column(
             Modifier
                 .fillMaxWidth()
@@ -322,7 +406,7 @@ private fun ExitedPanel(
         ) {
             Text(
                 message ?: if (code == 0) "The shell has ended." else "The shell has ended (exit code $code).",
-                color = TermForeground,
+                color = TabText,
                 style = MaterialTheme.typography.bodyMedium,
                 textAlign = TextAlign.Center,
             )

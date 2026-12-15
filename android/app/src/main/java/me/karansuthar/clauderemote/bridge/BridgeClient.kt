@@ -20,6 +20,7 @@ import okhttp3.Request
 import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
+import okio.ByteString
 import org.json.JSONObject
 import java.io.IOException
 import java.util.Base64
@@ -50,6 +51,14 @@ class BridgeClient(val url: String) {
         fun onReplay(bytes: ByteArray)
     }
 
+    /** Receives the desktop video. Called on OkHttp's reader thread, in arrival order. */
+    interface DesktopListener {
+        /** One H.264 access unit (Annex B). */
+        fun onVideo(accessUnit: ByteArray)
+        /** The stream ended on the computer (or couldn't restart after a reconnect). */
+        fun onStopped(message: String)
+    }
+
     private class Conn(val ws: WebSocket, val ready: CompletableDeferred<Unit>)
 
     private val lock = Any()
@@ -70,6 +79,12 @@ class BridgeClient(val url: String) {
     private val reattachingTerms = ConcurrentHashMap<String, String>()
     /** Keystrokes and resizes, sent strictly in order without waiting for replies. */
     private val outbox = Channel<String>(Channel.UNLIMITED)
+
+    @Volatile private var desktopListener: DesktopListener? = null
+    /** The desktop_start fields while the desktop is shown; sent again after every reconnect. */
+    @Volatile private var desktopStart: JSONObject? = null
+    /** Request id of a desktop_start sent by a reconnect. */
+    @Volatile private var restartingDesktop: String? = null
 
     private val _termsChanged = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
     /** A terminal was opened, closed, exited or retitled on the computer (by any phone). */
@@ -192,6 +207,41 @@ class BridgeClient(val url: String) {
         sendOrdered(JSONObject().put("t", "term_resize").put("term", id).put("cols", cols).put("rows", rows))
     }
 
+    /**
+     * Starts the desktop video ([fields]: width, height, scale, fps, kbps) and returns the reply
+     * ({ width, height, fps }). Video goes to [listener] until [stopDesktop], across reconnects.
+     */
+    suspend fun startDesktop(fields: JSONObject, listener: DesktopListener): JSONObject {
+        desktopListener = listener
+        try {
+            val reply = request("desktop_start", JSONObject(fields.toString()))
+            desktopStart = fields
+            return reply
+        } catch (e: Exception) {
+            if (desktopListener === listener) desktopListener = null
+            throw e
+        }
+    }
+
+    fun stopDesktop(listener: DesktopListener) {
+        if (desktopListener !== listener) return
+        desktopListener = null
+        desktopStart = null
+        if (conn != null) sendOrdered(JSONObject().put("t", "desktop_stop"))
+    }
+
+    /** Pointer at ([x], [y]) in desktop pixels with VNC [buttons] (1 left, 2 middle, 4 right, 8/16 wheel). */
+    fun desktopPointer(x: Int, y: Int, buttons: Int) =
+        sendOrdered(JSONObject().put("t", "desktop_pointer").put("x", x).put("y", y).put("buttons", buttons))
+
+    /** An X11 keysym pressed or released on the desktop. */
+    fun desktopKey(keysym: Int, down: Boolean) =
+        sendOrdered(JSONObject().put("t", "desktop_key").put("keysym", keysym).put("down", down))
+
+    fun desktopText(text: String) {
+        if (text.isNotEmpty()) sendOrdered(JSONObject().put("t", "desktop_text").put("text", text))
+    }
+
     private fun sendOrdered(frame: JSONObject) {
         outbox.trySend(frame.toString())
     }
@@ -199,7 +249,7 @@ class BridgeClient(val url: String) {
     private fun decode(base64: String): ByteArray =
         if (base64.isEmpty()) ByteArray(0) else runCatching { Base64.getDecoder().decode(base64) }.getOrDefault(ByteArray(0))
 
-    private val anythingLive get() = live.isNotEmpty() || liveTerms.isNotEmpty()
+    private val anythingLive get() = live.isNotEmpty() || liveTerms.isNotEmpty() || desktopStart != null
 
     /** Reconnects now if the socket is down and a session is attached (e.g. when the app resumes). */
     fun wake() {
@@ -211,6 +261,8 @@ class BridgeClient(val url: String) {
         live.clear()
         termListeners.clear()
         liveTerms.clear()
+        desktopListener = null
+        desktopStart = null
         outbox.close()
         synchronized(lock) {
             conn?.ws?.close(1000, null)
@@ -254,7 +306,18 @@ class BridgeClient(val url: String) {
                         .put("cols", size.first).put("rows", size.second).toString(),
                 )
             }
+            desktopStart?.let { fields ->
+                val id = "d${nextId.incrementAndGet()}"
+                restartingDesktop = id
+                webSocket.send(JSONObject(fields.toString()).put("t", "desktop_start").put("id", id).toString())
+            }
             _termsChanged.tryEmit(Unit)
+        }
+
+        override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
+            if (!isCurrent(webSocket) || bytes.size < 2) return
+            // Byte 0 is the frame type; 1 = desktop video.
+            if (bytes[0] == 1.toByte()) desktopListener?.onVideo(bytes.substring(1).toByteArray())
         }
 
         override fun onMessage(webSocket: WebSocket, text: String) {
@@ -262,6 +325,14 @@ class BridgeClient(val url: String) {
             val frame = runCatching { JSONObject(text) }.getOrNull() ?: return
             val id = if (frame.has("id") && !frame.isNull("id")) frame.optString("id") else null
             if (id != null) {
+                if (id == restartingDesktop) {
+                    restartingDesktop = null
+                    if (frame.optString("t") == "error") {
+                        desktopStart = null
+                        desktopListener?.onStopped(frame.optString("message", "The desktop stopped."))
+                    }
+                    return
+                }
                 reattaching.remove(id)?.let { key ->
                     val l = listeners[key] ?: return
                     if (frame.optString("t") == "error") {
@@ -308,6 +379,10 @@ class BridgeClient(val url: String) {
                     termListeners.remove(term)?.onExit(frame.optInt("code", -1))
                 }
                 "terms_changed" -> _termsChanged.tryEmit(Unit)
+                "desktop_stopped" -> {
+                    desktopStart = null
+                    desktopListener?.onStopped(frame.optString("message", "The desktop stopped."))
+                }
             }
         }
 

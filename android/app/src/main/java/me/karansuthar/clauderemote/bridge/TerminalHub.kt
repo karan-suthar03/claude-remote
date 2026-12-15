@@ -120,15 +120,33 @@ class RemoteTerminal(private val client: BridgeClient, val id: String) : BridgeC
     var error by mutableStateOf<String?>(null)
         private set
 
+    /** BEL from the shell; set by the screen showing it. */
+    var onBell: (() -> Unit)? = null
+
+    /** A program asked to set the clipboard (OSC 52); set by the screen showing it. */
+    var onCopy: ((String) -> Unit)? = null
+
     val emulator: TerminalEmulator = TerminalEmulatorFactory.create(
         initialRows = 24,
         initialCols = 80,
-        defaultForeground = Color(TerminalPalette.FOREGROUND),
-        defaultBackground = Color(TerminalPalette.BACKGROUND),
+        defaultForeground = Color.White,
+        defaultBackground = Color.Black,
         onKeyboardInput = { bytes -> client.termInput(id, bytes) },
+        onBell = { onBell?.invoke() },
         onResize = { d -> client.termResize(id, d.columns, d.rows) },
+        onClipboardCopy = { text -> onCopy?.invoke(text) },
         autoDetectUrls = true,
-    ).also { it.applyColorScheme(TerminalPalette.ANSI, TerminalPalette.FOREGROUND, TerminalPalette.BACKGROUND) }
+    )
+
+    private var colors: Triple<IntArray, Int, Int>? = null
+
+    /** Sets the default and 16 ANSI colours (ARGB); a no-op when they're unchanged. */
+    fun applyColors(ansi: IntArray, foreground: Int, background: Int) {
+        val c = colors
+        if (c != null && c.first.contentEquals(ansi) && c.second == foreground && c.third == background) return
+        colors = Triple(ansi, foreground, background)
+        emulator.applyColorScheme(ansi, foreground, background)
+    }
 
     /** Streams the terminal to this phone; the first reply replays its recent output. */
     suspend fun attach() {
@@ -155,6 +173,7 @@ class RemoteTerminal(private val client: BridgeClient, val id: String) : BridgeC
     override fun onReplay(bytes: ByteArray) {
         // Start from a clean screen, then redraw everything the shell printed recently.
         emulator.writeInput(RESET)
+        colors?.let { (ansi, fg, bg) -> emulator.applyColorScheme(ansi, fg, bg) }
         if (bytes.isNotEmpty()) emulator.writeInput(bytes)
     }
 
@@ -169,16 +188,4 @@ class RemoteTerminal(private val client: BridgeClient, val id: String) : BridgeC
         /** RIS (full reset) plus clearing the scrollback. */
         val RESET = "\u001bc\u001b[3J".toByteArray()
     }
-}
-
-/** Colours for the terminal: a dark theme that matches the app, with readable ANSI colours. */
-object TerminalPalette {
-    const val BACKGROUND = 0xFF15161A.toInt()
-    const val FOREGROUND = 0xFFE6E4DF.toInt()
-    val ANSI = intArrayOf(
-        0xFF1E1F24.toInt(), 0xFFE5534B.toInt(), 0xFF6BC46D.toInt(), 0xFFE0B04A.toInt(),
-        0xFF5A9CF0.toInt(), 0xFFC47FD5.toInt(), 0xFF4FB8C4.toInt(), 0xFFD7D4CD.toInt(),
-        0xFF6E6F78.toInt(), 0xFFFF7B72.toInt(), 0xFF8FDB8F.toInt(), 0xFFF2CC60.toInt(),
-        0xFF82B7FF.toInt(), 0xFFDDA0EA.toInt(), 0xFF76D4DE.toInt(), 0xFFFFFFFF.toInt(),
-    )
 }

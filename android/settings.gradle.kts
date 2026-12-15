@@ -14,3 +14,10 @@ dependencyResolutionManagement {
 }
 rootProject.name = "ClaudeRemote"
 include(":app")
+
+// The terminal emulator comes from our termlib fork (git submodule ../termlib), built from source.
+includeBuild("../termlib") {
+    dependencySubstitution {
+        substitute(module("org.connectbot:termlib")).using(project(":lib"))
+    }
+}

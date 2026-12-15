@@ -1,0 +1,4 @@
+[submodule "termlib"]
+	path = termlib
+	url = https://github.com/karan-suthar03/termlib.git
+	branch = ligatures
