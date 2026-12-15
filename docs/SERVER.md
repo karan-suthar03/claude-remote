@@ -29,6 +29,8 @@ Node 20 or newer is required. For autostart, see the table in the README's setup
 | `FOLDER_LIMIT` | `200` | Maximum number of closed sessions returned by `sessions` for one folder (`cwd`), shown in the app's folder picker. |
 | `ACTIVE_MS` | `120000` | A saved session whose transcript was written this recently (and not by the bridge) is listed as open, as a session running in a terminal. |
 | `PEER_PORTS` | (none) | Extra ports, comma-separated, to look for other bridges on for `peers`. Ports 8000–8010 and this bridge's own `PORT` are always checked. |
+| `TERM_SCROLLBACK_BYTES` | `524288` | How much of each terminal's recent output the bridge keeps, to replay when a phone attaches. |
+| `MAX_TERMS` | `20` | Maximum number of terminals running at once. |
 | `IMAGE_LIMIT` | `5242880` | Maximum base64 characters per image (about 3.7 MB of image). Up to 10 images per message. |
 | `OUTPUT_LIMIT` | `20000` | Maximum characters kept for each step's `detail` and `output`. Longer text keeps its start and end, with a `… N characters not shown …` marker between them. |
 
@@ -104,6 +106,15 @@ On failure, the reply is `{ t:"error", id, message }`. A frame that isn't valid 
 | `{ t:"login_cancel" }` | `{}` | Abandons a sign-in in progress. |
 | `{ t:"peers" }` | `{ peers:[{ name, host, address, url }] }` | Other computers on this tailnet running the bridge, so the app can offer them under **Available to add**. Asks `tailscale status --json` for online peers (phones skipped), then checks each one's ports 8000–8010, `PORT` and `PEER_PORTS` for the bridge's health reply. `name`: that bridge's `BRIDGE_NAME`; `host`: its Tailscale hostname; `url`: `ws://ip:port/ws`. Cached for 30 seconds. |
 | `{ t:"logout" }` | `{ loggedIn, email, org, plan, method }` | Runs `claude auth logout` and stops every session's process. |
+| `{ t:"terms" }` | `{ terms:[Term], available, error }` | The [shells](#shells) running on this computer, oldest first. `available` is false when node-pty can't load here (`error` says why). |
+| `{ t:"term_open", cols, rows, cwd? }` | `{ term:Term }` | Starts the user's shell (`$SHELL -l`; PowerShell 7 or Windows PowerShell on Windows) in `cwd`, else the home folder. |
+| `{ t:"term_attach", term, cols?, rows? }` | `{ term:Term, data }` | Streams the terminal to this socket. `data` (base64) is its recent output to replay from a clean screen; live output follows as `term_out`. Resizes the terminal when `cols`/`rows` are given. |
+| `{ t:"term_input", term, data }` | (none) | Bytes typed on the phone, base64. Sent without an `id`, so in order and with no reply. |
+| `{ t:"term_resize", term, cols, rows }` | (none) | The phone's terminal size changed. Also sent without an `id`. |
+| `{ t:"term_detach", term }` | `{}` | Stops streaming. The shell keeps running. |
+| `{ t:"term_close", term }` | `{}` | Ends the shell. |
+
+A frame without an `id` gets no reply, not even an error. Terminal requests use `term` for the terminal's id, since `id` is the request's.
 
 `model` must look like a model id or alias (`[\w.:\[\]-]`, at most 80 characters). `effort` must be one of `low`, `medium`, `high`, `xhigh`, `max`. Invalid values are ignored.
 
@@ -113,6 +124,11 @@ On failure, the reply is `{ t:"error", id, message }`. A frame that isn't valid 
 |---|---|
 | `{ t:"ev", key, e:Event }` | Something happened in a session this socket is attached to |
 | `{ t:"closed", key }` | The session was closed: by a `close` request, or by the TTL |
+| `{ t:"term_out", term, data }` | Output (base64) from a terminal this socket is attached to, batched every few milliseconds |
+| `{ t:"term_exit", term, code }` | That terminal's shell ended (`code` -1 when closed with `term_close`) |
+| `{ t:"terms_changed" }` | To every socket: a terminal opened, ended, closed or changed its title; ask `terms` again |
+
+Term: `{ id, title, cwd, shell, process, cols, rows, created, lastActive, alive, code }`. `title` is the window title the shell sets (often `user@host: dir`), else the shell's name. `process` is the program in the foreground, such as `vim` (Linux and macOS only), else null.
 
 ### Shapes
 
@@ -190,6 +206,15 @@ Claude Code sessions you run in a terminal on the computer show up in the app to
 - **Mirrored live.** Attaching loads the transcript, then the bridge follows the file every second and turns each new entry into the same events as a bridge session. The phone watches the terminal work as it happens.
 - **Continued from the phone.** Sending a message stops the mirror and resumes the session in the bridge (same session id), with a note in the chat. The terminal's own copy doesn't see those messages; quit it there, or continue with `claude --resume` later to pick up everything. **Exit Claude Code in the terminal before sending from the phone**: if both keep going they write to the same session and the conversation gets mixed up. The app says so on a terminal session and asks before its first message.
 - A mirror nobody watches is dropped once the terminal has been quiet for `ACTIVE_MS`; the session then appears under **closed**.
+
+## Shells
+
+The app's **Terminal** opens real shells on the computer through [node-pty](https://github.com/microsoft/node-pty) (the prebuilt `@lydell/node-pty`, so no compiler is needed). They are independent of Claude Code:
+
+- **They keep running** when the phone disconnects, the app closes or the screen is off, like tmux. Each one ends when its shell exits or the phone closes it. An ended terminal stays listed for 10 minutes.
+- **Reattaching replays** the last `TERM_SCROLLBACK_BYTES` of output onto a cleared screen, then streams live. Full-screen programs (vim, htop, Claude Code) redraw on their next update or resize.
+- One terminal can be attached from several phones at once. The last size sent wins.
+- Shells run as the user the bridge runs as, with `TERM=xterm-256color`. Like everything else the bridge does, Tailscale is the only boundary: see [SECURITY.md](SECURITY.md).
 
 ## Session lifecycle
 

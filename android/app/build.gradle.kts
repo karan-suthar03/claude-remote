@@ -1,12 +1,14 @@
 plugins {
     alias(libs.plugins.android.application)
-    alias(libs.plugins.kotlin.android)
     alias(libs.plugins.kotlin.compose)
 }
 
 android {
     namespace = "me.karansuthar.clauderemote"
-    compileSdk = 36
+    // termlib and Compose 1.13 need Android 17's 37.1 SDK to compile against.
+    compileSdk {
+        version = release(37) { minorApiLevel = 1 }
+    }
 
     defaultConfig {
         applicationId = "me.karansuthar.clauderemote"
@@ -37,6 +39,10 @@ android {
     }
 
     buildTypes {
+        debug {
+            // Installs next to the released app, so testing never replaces it (or its saved devices).
+            applicationIdSuffix = ".dev"
+        }
         release {
             // R8 shrinks and optimises the code: Compose runs far smoother than in a debug build.
             isMinifyEnabled = true
@@ -77,5 +83,6 @@ dependencies {
     implementation(libs.kotlinx.coroutines.android)
     // WebSocket to the Claude Code bridge.
     implementation(libs.okhttp)
+    implementation(libs.termlib)
     debugImplementation(libs.androidx.compose.ui.tooling)
 }

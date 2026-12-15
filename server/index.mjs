@@ -1068,10 +1068,13 @@ wss.on('connection', (ws, req) => {
   ws.on('message', async raw => {
     let msg;
     try { msg = JSON.parse(raw); } catch { return reply({ t: 'error', message: 'bad frame' }); }
+    // Frames without an id (keystrokes, resizes) are fire-and-forget: no reply, even on error.
+    const wantsReply = msg.id !== undefined;
     try {
-      reply({ t: msg.t, id: msg.id, ...(await handle(ws, msg)) });
+      const out = await handle(ws, msg);
+      if (wantsReply) reply({ t: msg.t, id: msg.id, ...out });
     } catch (err) {
-      reply({ t: 'error', id: msg.id, message: err.message });
+      if (wantsReply) reply({ t: 'error', id: msg.id, message: err.message });
     }
   });
 

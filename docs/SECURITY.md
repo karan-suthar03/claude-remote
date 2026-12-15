@@ -4,7 +4,7 @@ Claude Remote gives your phone the power to run Claude Code, and so to run arbit
 
 ## Threat model in one paragraph
 
-The bridge has **no authentication**. Any client that can open a WebSocket to `ws://<tailscale-ip>:8000/ws` can list your folders, read session transcripts, start Claude Code in any folder, and have it run any command as your user. **Tailscale is the only security boundary.** The bridge is exactly as safe as your tailnet: who is in it, which devices are in it, and what your ACLs allow.
+The bridge has **no authentication**. Any client that can open a WebSocket to `ws://<tailscale-ip>:8000/ws` can list your folders, read session transcripts, start Claude Code in any folder and have it run any command as your user, or open a shell directly. **Tailscale is the only security boundary.** The bridge is exactly as safe as your tailnet: who is in it, which devices are in it, and what your ACLs allow.
 
 ## What protects the bridge
 

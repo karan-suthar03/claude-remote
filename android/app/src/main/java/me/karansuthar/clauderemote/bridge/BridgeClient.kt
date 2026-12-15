@@ -6,8 +6,11 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -19,6 +22,7 @@ import okhttp3.WebSocket
 import okhttp3.WebSocketListener
 import org.json.JSONObject
 import java.io.IOException
+import java.util.Base64
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
@@ -38,6 +42,14 @@ class BridgeClient(val url: String) {
         fun onSnapshot(reply: JSONObject)
     }
 
+    /** Receives a terminal's pushed frames. Called on OkHttp's reader thread, in arrival order. */
+    interface TerminalListener {
+        fun onOutput(bytes: ByteArray)
+        fun onExit(code: Int)
+        /** An attach reply (the first, or after a reconnect): the recent output to show from scratch. */
+        fun onReplay(bytes: ByteArray)
+    }
+
     private class Conn(val ws: WebSocket, val ready: CompletableDeferred<Unit>)
 
     private val lock = Any()
@@ -50,6 +62,33 @@ class BridgeClient(val url: String) {
     /** Request id -> key, for attaches sent by a reconnect (handled on the reader thread). */
     private val reattaching = ConcurrentHashMap<String, String>()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    private val termListeners = ConcurrentHashMap<String, TerminalListener>()
+    /** Attached terminals and their last size; re-attached after every reconnect. */
+    private val liveTerms = ConcurrentHashMap<String, Pair<Int, Int>>()
+    /** Request id -> terminal id, for terminal attaches sent by a reconnect. */
+    private val reattachingTerms = ConcurrentHashMap<String, String>()
+    /** Keystrokes and resizes, sent strictly in order without waiting for replies. */
+    private val outbox = Channel<String>(Channel.UNLIMITED)
+
+    private val _termsChanged = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
+    /** A terminal was opened, closed, exited or retitled on the computer (by any phone). */
+    val termsChanged: SharedFlow<Unit> = _termsChanged
+
+    /** This computer's terminals (tabs, emulators); created on first use. */
+    val terminals: TerminalHub by lazy { TerminalHub(this) }
+
+    init {
+        scope.launch {
+            for (frame in outbox) {
+                runCatching {
+                    val c = connect()
+                    c.ready.await()
+                    c.ws.send(frame)
+                }
+            }
+        }
+    }
 
     private val _connected = MutableStateFlow(false)
     val connected: StateFlow<Boolean> = _connected
@@ -118,14 +157,61 @@ class BridgeClient(val url: String) {
         }
     }
 
+    /**
+     * Attaches to a terminal: [listener] gets the recent output (onReplay) and then live output,
+     * and again after reconnects.
+     */
+    suspend fun attachTerm(id: String, cols: Int, rows: Int, listener: TerminalListener): JSONObject {
+        termListeners[id] = listener
+        try {
+            val reply = request("term_attach", JSONObject().put("term", id).put("cols", cols).put("rows", rows))
+            liveTerms[id] = cols to rows
+            return reply
+        } catch (e: Exception) {
+            termListeners.remove(id, listener)
+            throw e
+        }
+    }
+
+    fun detachTerm(id: String, listener: TerminalListener) {
+        if (termListeners.remove(id, listener)) {
+            liveTerms.remove(id)
+            if (conn != null) sendOrdered(JSONObject().put("t", "term_detach").put("term", id))
+        }
+    }
+
+    /** Bytes typed into a terminal. Sent in order with every other keystroke; no reply. */
+    fun termInput(id: String, bytes: ByteArray) {
+        if (bytes.isEmpty()) return
+        sendOrdered(JSONObject().put("t", "term_input").put("term", id).put("data", Base64.getEncoder().encodeToString(bytes)))
+    }
+
+    fun termResize(id: String, cols: Int, rows: Int) {
+        if (cols <= 0 || rows <= 0) return
+        liveTerms.computeIfPresent(id) { _, _ -> cols to rows }
+        sendOrdered(JSONObject().put("t", "term_resize").put("term", id).put("cols", cols).put("rows", rows))
+    }
+
+    private fun sendOrdered(frame: JSONObject) {
+        outbox.trySend(frame.toString())
+    }
+
+    private fun decode(base64: String): ByteArray =
+        if (base64.isEmpty()) ByteArray(0) else runCatching { Base64.getDecoder().decode(base64) }.getOrDefault(ByteArray(0))
+
+    private val anythingLive get() = live.isNotEmpty() || liveTerms.isNotEmpty()
+
     /** Reconnects now if the socket is down and a session is attached (e.g. when the app resumes). */
     fun wake() {
-        if (conn == null && live.isNotEmpty()) scope.launch { runCatching { connect().ready.await() } }
+        if (conn == null && anythingLive) scope.launch { runCatching { connect().ready.await() } }
     }
 
     fun shutdown() {
         listeners.clear()
         live.clear()
+        termListeners.clear()
+        liveTerms.clear()
+        outbox.close()
         synchronized(lock) {
             conn?.ws?.close(1000, null)
             conn = null
@@ -160,6 +246,15 @@ class BridgeClient(val url: String) {
                 reattaching[id] = key
                 webSocket.send(JSONObject().put("t", "attach").put("id", id).put("key", key).toString())
             }
+            for ((term, size) in liveTerms) {
+                val id = "q${nextId.incrementAndGet()}"
+                reattachingTerms[id] = term
+                webSocket.send(
+                    JSONObject().put("t", "term_attach").put("id", id).put("term", term)
+                        .put("cols", size.first).put("rows", size.second).toString(),
+                )
+            }
+            _termsChanged.tryEmit(Unit)
         }
 
         override fun onMessage(webSocket: WebSocket, text: String) {
@@ -178,6 +273,22 @@ class BridgeClient(val url: String) {
                     }
                     return
                 }
+                reattachingTerms.remove(id)?.let { term ->
+                    val l = termListeners[term] ?: return
+                    if (frame.optString("t") == "error") {
+                        liveTerms.remove(term)
+                        termListeners.remove(term, l)
+                        l.onExit(-1)
+                    } else {
+                        l.onReplay(decode(frame.optString("data")))
+                    }
+                    return
+                }
+                // Replayed here, on the reader thread, so it lands before any live output that follows.
+                if (frame.optString("t") == "term_attach") {
+                    frame.optJSONObject("term")?.optString("id")?.let { termListeners[it] }
+                        ?.onReplay(decode(frame.optString("data")))
+                }
                 pending[id]?.let { it.complete(frame); return }
             }
             when (frame.optString("t")) {
@@ -190,6 +301,13 @@ class BridgeClient(val url: String) {
                     live.remove(key)
                     listeners.remove(key)?.onClosed()
                 }
+                "term_out" -> termListeners[frame.optString("term")]?.onOutput(decode(frame.optString("data")))
+                "term_exit" -> {
+                    val term = frame.optString("term")
+                    liveTerms.remove(term)
+                    termListeners.remove(term)?.onExit(frame.optInt("code", -1))
+                }
+                "terms_changed" -> _termsChanged.tryEmit(Unit)
             }
         }
 
@@ -211,12 +329,13 @@ class BridgeClient(val url: String) {
             val error = IOException(unreachable)
             ready.completeExceptionally(error)
             reattaching.clear()
+            reattachingTerms.clear()
             // Requests in flight went over this socket; their replies will never come.
             pending.values.forEach { it.completeExceptionally(error) }
-            // Keep trying while a chat is open, so it picks up again by itself.
-            if (live.isNotEmpty()) scope.launch {
+            // Keep trying while a chat or terminal is open, so it picks up again by itself.
+            if (anythingLive) scope.launch {
                 delay(RETRY_MS)
-                if (conn == null && live.isNotEmpty()) runCatching { connect().ready.await() }
+                if (conn == null && anythingLive) runCatching { connect().ready.await() }
             }
         }
     }

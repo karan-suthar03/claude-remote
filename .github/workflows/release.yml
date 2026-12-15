@@ -28,7 +28,7 @@ jobs:
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: '17'
+          java-version: '21'
 
       # GitHub's Ubuntu runners ship the Android SDK (ANDROID_HOME); Gradle fetches any
       # missing platform or build-tools itself.

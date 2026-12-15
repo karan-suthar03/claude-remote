@@ -626,8 +626,11 @@ fun DeviceHome(
     onMenu: () -> Unit,
     onNewSession: () -> Unit,
     onOpenSession: (key: String) -> Unit,
+    onOpenTerminal: (id: String?) -> Unit,
 ) {
     val client = remember(device.id, device.url) { app.client(device) }
+    val terms by client.terminals.terms.collectAsStateWithLifecycle()
+    val termsAvailable by client.terminals.available.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
     val snackbar = remember { SnackbarHostState() }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
@@ -681,6 +684,8 @@ fun DeviceHome(
         if (newOpen != open) open = newOpen
         if (newClosed != closed) closed = newClosed
         loaded = true
+        // Bridges older than terminals answer "Unknown request": just show no terminals.
+        runCatching { client.terminals.refresh() }
     }
 
     // Runs on first show, on refresh/retry, and again whenever this screen comes back
@@ -883,14 +888,20 @@ fun DeviceHome(
                             )
                         }
                         item(key = "__new") {
-                            Button(
-                                onClick = onNewSession,
-                                shape = MaterialTheme.shapes.medium,
-                                elevation = ButtonDefaults.buttonElevation(defaultElevation = 1.dp, pressedElevation = 2.dp),
-                                modifier = Modifier.fillMaxWidth().padding(16.dp).height(56.dp),
+                            Row(
+                                Modifier.fillMaxWidth().padding(16.dp),
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
                             ) {
-                                Icon(Icons.Default.Add, null, Modifier.padding(end = 8.dp))
-                                Text("New session", style = MaterialTheme.typography.titleSmall)
+                                Button(
+                                    onClick = onNewSession,
+                                    shape = MaterialTheme.shapes.medium,
+                                    elevation = ButtonDefaults.buttonElevation(defaultElevation = 1.dp, pressedElevation = 2.dp),
+                                    modifier = Modifier.weight(1f).height(56.dp),
+                                ) {
+                                    Icon(Icons.Default.Add, null, Modifier.padding(end = 8.dp))
+                                    Text("New session", style = MaterialTheme.typography.titleSmall)
+                                }
+                                if (termsAvailable) NewTerminalButton(onClick = { onOpenTerminal(null) })
                             }
                         }
                         if (error != null) item(key = "__inlineError") {
@@ -929,6 +940,12 @@ fun DeviceHome(
                                 onClick = { row.key?.let(onOpenSession) },
                                 onClose = { confirmClose = row },
                             )
+                        }
+                        if (terms.isNotEmpty()) {
+                            item(key = "__termsHeader") { SectionHeader("Terminals") }
+                            items(terms, key = { "t:" + it.id }, contentType = { "terminal" }) { t ->
+                                TerminalRow(t, onClick = { onOpenTerminal(t.id) })
+                            }
                         }
                         item(key = "__closedHeader") { SectionHeader("Recent") }
                         if (closed.isEmpty()) item(key = "__closedEmpty") {

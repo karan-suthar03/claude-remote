@@ -34,11 +34,14 @@ import me.karansuthar.clauderemote.ui.DeviceHome
 import me.karansuthar.clauderemote.ui.FolderPicker
 import me.karansuthar.clauderemote.ui.SettingsDialog
 import me.karansuthar.clauderemote.ui.SetupScreen
+import me.karansuthar.clauderemote.ui.TerminalScreen
 
 private sealed class Screen {
     data object Device : Screen()
     data object Picker : Screen()
     data class Chat(val key: String) : Screen()
+    /** id null: open a new terminal. */
+    data class Term(val id: String?) : Screen()
 }
 
 /** Keeps the current screen across rotation and process death. */
@@ -48,12 +51,14 @@ private val ScreenSaver = Saver<Screen, String>(
             Screen.Device -> "device"
             Screen.Picker -> "picker"
             is Screen.Chat -> "chat:" + it.key
+            is Screen.Term -> "term:" + (it.id ?: "")
         }
     },
     restore = {
         when {
             it == "picker" -> Screen.Picker
             it.startsWith("chat:") && it.length > 5 -> Screen.Chat(it.substring(5))
+            it.startsWith("term:") -> Screen.Term(it.substring(5).ifEmpty { null })
             else -> Screen.Device
         }
     },
@@ -166,11 +171,20 @@ class MainActivity : ComponentActivity() {
                         onMenu = { scope.launch { drawerState.open() } },
                         onNewSession = { screen = Screen.Picker },
                         onOpenSession = { key -> screen = Screen.Chat(key) },
+                        onOpenTerminal = { id -> screen = Screen.Term(id) },
                     )
                     Screen.Picker -> FolderPicker(
                         client = remember(current) { app.client(current) },
                         onBack = { screen = Screen.Device },
                         onOpened = { key -> screen = Screen.Chat(key) },
+                    )
+                    is Screen.Term -> TerminalScreen(
+                        app = app,
+                        device = current,
+                        startId = s.id,
+                        onBack = { screen = Screen.Device },
+                        // Remember the tab shown, so rotation or the app being killed returns to it.
+                        onShown = { id -> if (s.id != id) screen = Screen.Term(id) },
                     )
                     is Screen.Chat -> ChatScreen(
                         app = app,

@@ -101,7 +101,7 @@ private fun StatusDot(running: Boolean, isOpen: Boolean) {
 }
 
 /** "Just now", "5 minutes ago", "Yesterday"…; empty when unknown. */
-private fun relativeTime(time: Long): String {
+internal fun relativeTime(time: Long): String {
     if (time <= 0) return ""
     val now = System.currentTimeMillis()
     // The computer's clock can run slightly ahead of the phone's: never show "in N minutes".
